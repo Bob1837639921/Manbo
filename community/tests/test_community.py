@@ -84,6 +84,28 @@ class CommunityTests(unittest.TestCase):
         self.assertFalse(self.store.contains("selection"))
         self.assertEqual(dialog.language.text(), p.language.text())
 
+    def test_compact_loader_expands_without_reflow(self):
+        p = self.panel
+        p.editor("Good morning")
+        p.display("busy")
+        self.assertEqual((p.width(), p.height()), (116, 58))
+        self.assertTrue(p.card.isHidden())
+        self.assertTrue(p.tick.isActive())
+        p.display("result", "早上好")
+        p.expand.setCurrentTime(120)
+        self.assertTrue(116 < p.width() < 464)
+        self.assertEqual(p.card.width(), 464)
+        p.expand.setCurrentTime(270)
+        self.assertTrue(p.card.isVisible())
+        self.assertEqual(p.width(), 464)
+        self.assertFalse(p.tick.isActive())
+        p.display("busy")
+        p.display("result", "下一条")
+        p.hide()
+        QTest.qWait(300)
+        self.assertFalse(p.isVisible())
+        self.assertIsNone(p.preview)
+
     def test_recorder(self):
         self.assertFalse(valid_shortcut("Ctrl+C"))
         self.assertTrue(valid_shortcut("Ctrl+Alt+M"))

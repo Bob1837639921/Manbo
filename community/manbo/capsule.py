@@ -2,14 +2,15 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from PySide6.QtCore import Qt, QSettings, QPoint, QPointF, Signal, QTimer, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QCursor, QShortcut, QTextDocument, QPainter, QPolygonF
+from PySide6.QtCore import Qt, QSettings, QPoint, QPointF, Signal, QTimer, QPropertyAnimation, QEasingCurve, QVariantAnimation, QRectF, QSize
+from PySide6.QtGui import QCursor, QShortcut, QTextDocument, QPainter, QPolygonF, QColor
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QPushButton, QMenu, QPlainTextEdit, QLabel,
+    QApplication, QWidget, QPushButton, QPlainTextEdit, QLabel,
     QHBoxLayout, QVBoxLayout, QFrame,
 )
 
-from .loading import Runner
+from .corners import CARD, CONTROL, RoundedMenu, continuous_path, set_close_icon, surface
+from .loading import draw_runner
 from .translate import translate, LANGUAGES
 from .ocr import Region, recognize
 
@@ -17,9 +18,7 @@ from .ocr import Region, recognize
 class LanguageButton(QPushButton):
     """Draw the indicator on the same surface as the label in both themes."""
     def pick(self, target):
-        menu = QMenu(self)
-        menu.setWindowFlag(Qt.FramelessWindowHint)
-        menu.setAttribute(Qt.WA_TranslucentBackground)
+        menu = RoundedMenu(self, self.menu_colors)
         for code, label in LANGUAGES.items():
             menu.addAction(("✓   " if code == target else "     ") + label).setData(code)
         pos = QPoint(self.width() - menu.sizeHint().width(), self.height() + 5)
@@ -48,7 +47,14 @@ class Capsule(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Manbo Community")
-        self.setFixedWidth(464)
+        self.compact = QSize(116, 58)
+        self.waiting = False
+        self.preview = None
+        self.expand = QVariantAnimation(self, duration=270)
+        self.expand.setStartValue(0.)
+        self.expand.setEndValue(1.)
+        self.expand.valueChanged.connect(self.expand_frame)
+        self.expand.finished.connect(self.show_card)
         self.settings = QSettings("ManboCommunity", "Preferences")
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.token = Event()
@@ -59,10 +65,8 @@ class Capsule(QWidget):
         self.theme = self.settings.value("theme", "系统")
         if self.theme not in ("系统", "浅色", "深色"):
             self.theme = "系统"
-        self.card = QFrame(objectName="card")
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.card)
+        self.card = QFrame(self, objectName="card")
+        self.card.setFixedWidth(464)
         body = QVBoxLayout(self.card)
         body.setContentsMargins(18, 14, 18, 14)
         body.setSpacing(10)
@@ -83,7 +87,9 @@ class Capsule(QWidget):
         top.addWidget(self.language)
         self.preferences = self.button("设置", self.open_preferences, "偏好设置")
         top.addWidget(self.preferences)
-        top.addWidget(self.button("×", self.hide, "关闭 · Esc", "close"))
+        self.close_btn = self.button("", self.hide, "关闭 · Esc", "close")
+        self.close_btn.setFixedSize(28, 28)
+        top.addWidget(self.close_btn)
         body.addLayout(top)
         self.original = QPlainTextEdit(readOnly=True)
         self.original.setMaximumHeight(0)
@@ -100,11 +106,8 @@ class Capsule(QWidget):
         self.text.setPlaceholderText("输入或粘贴文字，按 Ctrl + Enter 翻译")
         self.text.setFixedHeight(108)
         body.addWidget(self.text)
-        self.cat = Runner(self)
-        self.cat.setFixedSize(86, 48)
-        body.addWidget(self.cat, alignment=Qt.AlignCenter)
         self.tick = QTimer(self, interval=33)
-        self.tick.timeout.connect(self.cat.update)
+        self.tick.timeout.connect(self.update)
         self.status = QLabel(objectName="status")
         self.status.setWordWrap(True)
         body.addWidget(self.status)
@@ -143,32 +146,51 @@ class Capsule(QWidget):
             ("#24252b", "#f2f3f8", "#41434e", "#32343d", "#bac0ce") if dark else
             ("#ffffff", "#17223a", "#d9deea", "#f2f5fa", "#586884")
         )
-        self.cat.color = fg
+        self.paper, self.outline, self.ink = QColor(bg), QColor(line), QColor(fg)
+        self.subtle = subtle
+        self.language.menu_colors = (bg, line, subtle)
+        self.card.setAutoFillBackground(False)
+        surface(self.card, bg, CARD, line)
+        surface(self.original, subtle, CONTROL)
+        set_close_icon(self.close_btn, muted)
+        self.close_btn.setToolTip("关闭 · Esc")
+        self.style_buttons(self.card)
         self.setStyleSheet(f"""
             QWidget {{color:{fg}; font:14px "Microsoft YaHei UI";}}
-            #card {{background:{bg}; border:1px solid {line}; border-radius:20px;}}
+            #card {{background:transparent; border:none;}}
             #brand {{font:700 18px "Segoe UI";}}
             #status {{color:{muted}; font-size:12px;}}
-            QPushButton {{border:0; border-radius:10px; background:{subtle}; padding:7px 12px;}}
-            QPushButton:hover {{background:{line};}}
-            #preferences {{background:{bg};}}
+            QPushButton {{border:0; background:transparent; padding:7px 12px;}}
             #section {{font-weight:700; font-size:16px;}}
             #warning {{color:{"#ffa694" if dark else "#ab3023"};}}
-            QPushButton:checked {{background:#215de0; color:white;}}
+            QPushButton:checked {{color:white;}}
             #language {{padding-right:32px;}}
-            QMenu {{background:{bg}; color:{fg}; border:1px solid {line}; border-radius:13px; padding:6px;}}
-            QMenu::item {{padding:6px 14px; border-radius:8px;}} QMenu::item:selected {{background:{subtle};}}
-            #close {{font:22px "Segoe UI"; padding:0 7px; background:transparent;}}
-            #close:hover {{background:{subtle};}}
-            #primary {{background:#215de0; color:white; padding:7px 23px;}}
-            #primary:hover {{background:#124ac6;}}
+            QMenu {{background:transparent; color:{fg}; border:none; padding:7px;}}
+            QMenu::item {{padding:6px 14px;}} QMenu::item:selected {{background:transparent;}}
+            #close {{padding:0;}}
+            #primary {{color:white; padding:7px 23px;}}
             QPlainTextEdit {{border:0; background:{bg}; font-size:18px; selection-background-color:#2766e0; selection-color:white;}}
-            #original {{font-size:15px; color:{muted}; background:{subtle}; border-radius:10px; padding:6px;}}
+            #original {{font-size:15px; color:{muted}; background:transparent; padding:6px;}}
         """)
+
+    def style_buttons(self, root):
+        for button in root.findChildren(QPushButton):
+            if button.objectName() == "primary":
+                surface(button, "#215de0", CONTROL, hover="#124ac6", pressed="#124ac6")
+            elif button.objectName() == "close":
+                surface(button, None, 12, hover=self.subtle)
+            else:
+                surface(button, self.subtle, CONTROL, hover=self.outline, checked="#215de0",
+                        focus="#215de0")
 
     def fit(self):
         self.card.layout().invalidate()
-        self.setFixedHeight(self.card.sizeHint().height())
+        self.card.setFixedHeight(self.card.sizeHint().height())
+        self.card.layout().activate()
+        self.setFixedSize(self.card.size())
+        self.clamp()
+
+    def clamp(self):
         screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
         bounds = screen.availableGeometry()
         self.move(max(bounds.left(), min(self.x(), bounds.right() - self.width() + 1)),
@@ -192,12 +214,34 @@ class Capsule(QWidget):
         doc = QTextDocument()
         doc.setDefaultFont(field.font())
         doc.setPlainText(field.toPlainText())
-        doc.setTextWidth(self.width() - 76)
+        doc.setTextWidth(self.card.width() - 76)
         return min(cap, int(doc.size().height()) + pad)
 
     def display(self, mode, content="", note="", near=False):
         busy, result = mode == "busy", mode == "result"
+        animate = self.waiting and self.isVisible() and not busy
+        self.expand.stop()
         self.motion.stop()
+        self.preview = None
+        self.waiting = busy
+        if busy:
+            center = self.frameGeometry().center()
+            self.card.hide()
+            self.setFixedSize(self.compact)
+            if near:
+                self.move(QCursor.pos() + QPoint(12, 16))
+            else:
+                self.move(center - self.rect().center())
+            self.clamp()
+            self.setToolTip("按 Esc 取消")
+            self.tick.start()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            self.update()
+            return
+        self.setToolTip("")
+        self.tick.stop()
         self.original.hide()
         self.original.setMaximumHeight(0)
         self.toggle.setText("原文")
@@ -205,27 +249,63 @@ class Capsule(QWidget):
         self.edit.setVisible(result)
         self.snip.setVisible(mode == "edit")
         self.go.setVisible(mode == "edit")
-        self.copy.setVisible(not busy)
-        self.text.setVisible(not busy)
         self.text.setReadOnly(result)
         self.text.setPlainText(content)
         self.text.setFixedHeight(self.content_height(self.text, 260, 10) if result else 96)
         self.status.setText(note)
         self.status.setVisible(bool(note))
-        self.cat.setVisible(busy)
-        if busy:
-            self.tick.start()
+        self.focus_editor = mode == "edit"
+        if animate:
+            # Render at final width once. Only the clip changes during expansion.
+            self.anchor = self.frameGeometry().center()
+            self.card.layout().invalidate()
+            self.card.setFixedHeight(self.card.sizeHint().height())
+            self.card.layout().activate()
+            self.preview = self.card.grab()
+            self.expand_frame(0.)
+            self.expand.start()
         else:
-            self.tick.stop()
-        self.show()
+            self.show_card()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+
+    def expand_frame(self, t):
+        self.progress = t
+        size = self.compact + (self.card.size() - self.compact) * (1 - (1 - t) ** 3)
+        self.setFixedSize(size)
+        self.move(self.anchor - self.rect().center())
+        self.clamp()
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.waiting and self.preview is None:
+            return
+        t = 0 if self.waiting else self.progress
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        clip = continuous_path(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), CARD)
+        p.fillPath(clip, self.paper)
+        p.setPen(self.outline)
+        p.drawPath(clip)
+        p.setClipPath(clip)
+        if t < .55:
+            ink = QColor(self.ink)
+            ink.setAlphaF(1 - t / .55)
+            draw_runner(p, QRectF((self.width()-84)/2, (self.height()-36)/2, 84, 36), ink)
+        if self.preview is not None and t > .38:
+            p.setOpacity(min(1., (t - .38) / .62))
+            p.drawPixmap((self.width()-self.card.width())//2, (self.height()-self.card.height())//2,
+                         self.preview)
+        p.end()
+
+    def show_card(self):
+        self.preview = None
+        self.card.show()
         self.fit()
-        if near:
-            self.move(QCursor.pos().x() + 12, QCursor.pos().y() + 16)
-            self.fit()
-        self.raise_()
-        self.activateWindow()
-        if mode == "edit":
+        if self.focus_editor:
             self.text.setFocus()
+        self.update()
 
     def editor(self, content=""):
         self.token.set()
@@ -304,6 +384,10 @@ class Capsule(QWidget):
     def hideEvent(self, event):
         self.token.set()
         self.source = ""
+        self.waiting = False
+        self.expand.stop()
+        self.motion.stop()
+        self.preview = None
         self.tick.stop()
         super().hideEvent(event)
 

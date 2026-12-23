@@ -2,9 +2,8 @@
 import math
 import time
 
-from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtCore import Qt, QPointF
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
 
 
 def cat_ears(path):
@@ -71,17 +70,3 @@ def draw_runner(p, bounds, color, *, seconds=None, outline=False):
     p.setBrush(ink)
     p.drawEllipse(QPointF(83, 17), 1.6, 1.6)
     p.restore()
-
-
-class Runner(QWidget):
-    """Transparent inline indicator driven by the parent panel's timer."""
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAccessibleName("翻译中")
-        self.hide()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        draw_runner(p, QRectF(self.rect()), self.color)
-        p.end()

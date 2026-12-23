@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from .capsule import LanguageButton
+from .corners import CARD, surface, set_close_icon
 from .translate import LANGUAGES
 
 
@@ -125,7 +126,9 @@ def valid_shortcut(value):
 
 class Preferences(QDialog):
     def __init__(self, panel, shortcuts):
-        super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint | Qt.WindowCloseButtonHint)
+        super().__init__(None, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        surface(self, panel.paper, CARD, panel.outline)
         self.setWindowTitle("Manbo Community")
         self.setFixedWidth(422)
         self.setObjectName("preferences")
@@ -144,9 +147,17 @@ class Preferences(QDialog):
                 line.addWidget(control)
             layout.addLayout(line)
 
-        layout.addWidget(QLabel("翻译与外观", objectName="section"))
+        close = QPushButton(objectName="close")
+        close.setFixedSize(28, 28)
+        set_close_icon(close, panel.ink)
+        close.clicked.connect(self.reject)
+        header = QHBoxLayout()
+        header.addWidget(QLabel("翻译与外观", objectName="section"), 1)
+        header.addWidget(close)
+        layout.addLayout(header)
         self.target = panel.target
         self.language = LanguageButton(LANGUAGES[self.target], objectName="language")
+        self.language.menu_colors = panel.language.menu_colors
         self.language.clicked.connect(self.choose)
         row("目标语言", self.language)
         self.themes = QButtonGroup(self)
@@ -183,9 +194,16 @@ class Preferences(QDialog):
         footer.addWidget(save)
         layout.addSpacing(6)
         layout.addLayout(footer)
+        panel.style_buttons(self)
         for control in self.findChildren(QPushButton):
             control.setAutoDefault(False)
             control.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and event.position().y() < 60:
+            if self.windowHandle().startSystemMove():
+                return
+        super().mousePressEvent(event)
 
     def reset_keys(self):
         self.show_key.finish("Alt+Q")
