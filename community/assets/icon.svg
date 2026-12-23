@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Manbo</title>
+  <path fill="#000" d="M43 0H85C100 0 108 2 116 10C125 19 128 27 128 43V85C128 101 125 109 116 118C108 126 100 128 85 128H43C28 128 20 126 12 118C3 109 0 101 0 85V43C0 27 3 19 12 10C20 2 28 0 43 0Z"/>
+  <g fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M17 89H21Q33 83 36 72Q10 71 17 57L19 38L30 46H36L46 38L49 51C67 51 81 46 87 63Q89 70 97 82L101 84"/>
+    <path d="M87 62C104 61 96 33 113 38"/>
+    <path d="M33 92H37Q46 86 50 73Q61 76 73 73Q76 83 85 90L89 90"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="25" cy="58" r="2.9"/>
+  </g>
+</svg>
