@@ -11,15 +11,19 @@ from PySide6.QtWidgets import (
 
 from .corners import CARD, CONTROL, RoundedMenu, continuous_path, set_close_icon, surface
 from .loading import draw_runner
-from .translate import translate, LANGUAGES
+from .translate import CREDENTIAL_KEYS, LANGUAGES, PROVIDERS, provider_ready, translate
 from .ocr import Region, recognize
 
 
 class LanguageButton(QPushButton):
     """Draw the indicator on the same surface as the label in both themes."""
+    def __init__(self, *args, items=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.items = items or LANGUAGES
+
     def pick(self, target):
         menu = RoundedMenu(self, self.menu_colors)
-        for code, label in LANGUAGES.items():
+        for code, label in self.items.items():
             menu.addAction(("✓   " if code == target else "     ") + label).setData(code)
         pos = QPoint(self.width() - menu.sizeHint().width(), self.height() + 5)
         picked = menu.exec(self.mapToGlobal(pos))
@@ -169,6 +173,7 @@ class Capsule(QWidget):
             QMenu::item {{padding:6px 14px;}} QMenu::item:selected {{background:transparent;}}
             #close {{padding:0;}}
             #primary {{color:white; padding:7px 23px;}}
+            QLineEdit {{border:0; background:transparent; padding:7px 11px; font-size:13px; selection-background-color:#2766e0; selection-color:white;}}
             QPlainTextEdit {{border:0; background:{bg}; font-size:18px; selection-background-color:#2766e0; selection-color:white;}}
             #original {{font-size:15px; color:{muted}; background:transparent; padding:6px;}}
         """)
@@ -307,12 +312,55 @@ class Capsule(QWidget):
             self.text.setFocus()
         self.update()
 
+    def read_credentials(self):
+        return {key: str(self.settings.value(key, "") or "").strip() for key in CREDENTIAL_KEYS}
+
+    def active_provider(self):
+        # Only a fresh installation with no saved selection defaults to Google.
+        return str(self.settings.value("provider", "google") or ""), self.read_credentials()
+
+    @staticmethod
+    def provider_warning(provider):
+        if provider not in PROVIDERS:
+            return "翻译服务不可用，原文未发送。请在设置中重新选择服务。"
+        return f"{PROVIDERS[provider]}配置不完整，原文未发送。请在设置中补全配置。"
+
+    def editor_note(self):
+        provider, creds = self.active_provider()
+        if not provider_ready(provider, creds):
+            return self.provider_warning(provider)
+        label = PROVIDERS[provider]
+        if self.settings.value("selection", True, type=bool):
+            return f"连续两次 Ctrl+C 会把相同的文字发送至 {label}，可在设置中关闭。"
+        return f"当前翻译服务：{label}。"
+
+    def refresh_note(self):
+        if self.isVisible() and self.go.isVisible() and not self.source:
+            self.status.setText(self.editor_note())
+            self.status.setVisible(True)
+            self.fit()
+
+    def set_provider(self, provider, credentials=None, *, target=None):
+        if provider not in PROVIDERS:
+            raise ValueError("Unsupported provider")
+        language_changed = target is not None and target != self.target
+        if language_changed:
+            self.set_language(target, retranslate=False)
+        old_provider, old_creds = self.active_provider()
+        self.settings.setValue("provider", provider)
+        if credentials is not None:
+            for key in CREDENTIAL_KEYS:
+                self.settings.setValue(key, str(credentials.get(key, "") or "").strip())
+        new_provider, new_creds = self.active_provider()
+        if self.source and self.isVisible() and (language_changed or new_provider != old_provider or new_creds != old_creds):
+            self.run("translate", self.source)
+        else:
+            self.refresh_note()
+
     def editor(self, content=""):
         self.token.set()
         self.source = ""
-        note = ("连续两次 Ctrl+C 会把相同的文字发送给 Google，可在设置中关闭。"
-                if self.settings.value("selection", True, type=bool) else "翻译使用 Google 在线服务。")
-        self.display("edit", content, note)
+        self.display("edit", content, self.editor_note())
         screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
         self.move(screen.availableGeometry().center() - self.rect().center())
 
@@ -336,19 +384,28 @@ class Capsule(QWidget):
         if code:
             self.set_language(code)
 
-    def set_language(self, code):
+    def set_language(self, code, *, retranslate=True):
         if code == self.target:
             return
         self.target = code
         self.language.setText(LANGUAGES[self.target])
         self.settings.setValue("lang", self.target)
-        if self.source and self.isVisible():
+        if retranslate and self.source and self.isVisible():
             self.run("translate", self.source)
 
     def run(self, mode, value, near=False):
         self.token.set()
         token = self.token = Event()
         target = self.target
+        provider, creds = self.active_provider()
+        if mode == "translate" and not provider_ready(provider, creds):
+            self.source = ""
+            self.display("edit", value, self.provider_warning(provider))
+            if near:
+                self.move(QCursor.pos() + QPoint(12, 16))
+                self.clamp()
+            return
+        provider_label = PROVIDERS.get(provider, "")
         self.source = value if mode == "translate" else ""
         self.display("busy", near=near or not self.isVisible())
 
@@ -356,12 +413,16 @@ class Capsule(QWidget):
             if token.is_set():
                 return
             try:
-                data = recognize(value) if mode == "ocr" else translate(value, target, token.is_set)
+                data = (
+                    recognize(value)
+                    if mode == "ocr"
+                    else translate(value, target, token.is_set, provider=provider, credentials=creds)
+                )
                 error = "" if data else "未识别到文字，请重新框选。"
             except Exception:
                 data = ""
                 error = ("识别失败，请确认 OCR 依赖已安装。" if mode == "ocr" else
-                         "无法连接 Google 翻译或返回异常，请检查网络后重试。")
+                         f"无法连接 {provider_label} 或返回异常，请检查网络或密钥设置后重试。")
             if not token.is_set():
                 self.completed.emit(token, mode, data, error)
         self.pool.submit(work)

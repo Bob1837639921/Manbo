@@ -2,12 +2,12 @@
 from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .capsule import LanguageButton
-from .corners import CARD, surface, set_close_icon
-from .translate import LANGUAGES
+from .corners import CARD, CONTROL, surface, set_close_icon
+from .translate import LANGUAGES, PROVIDERS, provider_ready
 
 
 class ToggleSwitch(QCheckBox):
@@ -160,6 +160,58 @@ class Preferences(QDialog):
         self.language.menu_colors = panel.language.menu_colors
         self.language.clicked.connect(self.choose)
         row("目标语言", self.language)
+        self.provider, saved_creds = panel.active_provider()
+        self.service = LanguageButton(PROVIDERS.get(self.provider, "请选择服务"), items=PROVIDERS, objectName="language")
+        self.service.menu_colors = panel.language.menu_colors
+        self.service.clicked.connect(self.choose_provider)
+        row("翻译服务", self.service)
+
+        self.cred_inputs = {}
+        self.cred_groups = {}
+        self.cred_box = QWidget(self)
+        cred_layout = QVBoxLayout(self.cred_box)
+        cred_layout.setContentsMargins(0, 0, 0, 2)
+        cred_layout.setSpacing(8)
+
+        def build_group(provider_key, specs):
+            box = QWidget(self.cred_box)
+            box_layout = QVBoxLayout(box)
+            box_layout.setContentsMargins(0, 0, 0, 0)
+            box_layout.setSpacing(8)
+            for key, title, hint, secret in specs:
+                line = QHBoxLayout()
+                tag = QLabel(title)
+                tag.setFixedWidth(74)
+                field = QLineEdit(saved_creds.get(key, ""))
+                field.setPlaceholderText(hint)
+                if secret:
+                    field.setEchoMode(QLineEdit.Password)
+                surface(field, panel.subtle, CONTROL)
+                self.cred_inputs[key] = field
+                line.addWidget(tag)
+                line.addWidget(field, 1)
+                box_layout.addLayout(line)
+            cred_layout.addWidget(box)
+            self.cred_groups[provider_key] = box
+
+        build_group("baidu", (
+            ("baidu_app_id", "APP ID", "百度翻译开放平台 APP ID", False),
+            ("baidu_secret", "密钥", "百度翻译开放平台密钥", True),
+        ))
+        build_group("tencent", (
+            ("tencent_id", "SecretId", "腾讯云 API SecretId", False),
+            ("tencent_key", "SecretKey", "腾讯云 API SecretKey", True),
+        ))
+        build_group("openai", (
+            ("ai_base_url", "接口地址", "如 https://api.deepseek.com/v1", False),
+            ("ai_model", "模型名称", "如 deepseek-chat", False),
+            ("ai_api_key", "API Key", "API Key（本地 Ollama 可留空）", True),
+        ))
+        cred_note = QLabel("密钥仅保存在本机社区版配置中，直连所选官方接口。", objectName="status")
+        cred_note.setWordWrap(True)
+        cred_layout.addWidget(cred_note)
+        layout.addWidget(self.cred_box)
+
         self.themes = QButtonGroup(self)
         for name in ("系统", "浅色", "深色"):
             button = QPushButton(name, checkable=True)
@@ -172,8 +224,9 @@ class Preferences(QDialog):
         self.double.setAccessibleName("连续复制翻译")
         self.double.setChecked(shortcuts.enabled)
         row("连续两次 Ctrl+C 翻译", self.double)
-        description = QLabel("开启后，连续复制的相同文字会发送给 Google。\n截图提字在本机完成，识别结果不会自动发送。", objectName="status")
-        layout.addWidget(description)
+        self.description = QLabel(objectName="status")
+        self.description.setWordWrap(True)
+        layout.addWidget(self.description)
         self.show_key, self.ocr_key = [ShortcutRecorder(key) for key in shortcuts.keys]
         row("打开输入窗口", self.show_key)
         row("截图提字", self.ocr_key)
@@ -198,6 +251,7 @@ class Preferences(QDialog):
         for control in self.findChildren(QPushButton):
             control.setAutoDefault(False)
             control.setCursor(Qt.PointingHandCursor)
+        self.sync_provider_ui()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() < 60:
@@ -215,7 +269,45 @@ class Preferences(QDialog):
             self.target = code
             self.language.setText(LANGUAGES[code])
 
+    def choose_provider(self):
+        code = self.service.pick(self.provider)
+        if code:
+            self.set_provider_choice(code)
+
+    def set_provider_choice(self, code):
+        if code not in PROVIDERS:
+            return
+        self.provider = code
+        self.service.setText(PROVIDERS[code])
+        self.warning.hide()
+        self.sync_provider_ui()
+
+    def sync_provider_ui(self):
+        needs_keys = self.provider in self.cred_groups
+        for key, group in self.cred_groups.items():
+            group.setVisible(key == self.provider)
+        self.cred_box.setVisible(needs_keys)
+        self.description.setText(
+            f"开启后，连续复制的相同文字会发送至 {PROVIDERS.get(self.provider, '所选服务')}。\n"
+            "截图提字在本机完成，识别结果不会自动发送。"
+        )
+        self.adjustSize()
+
+    def collect_credentials(self):
+        return {key: field.text().strip() for key, field in self.cred_inputs.items()}
+
     def save(self):
+        creds = self.collect_credentials()
+        if not provider_ready(self.provider, creds):
+            messages = {
+                "baidu": "请填写完整的百度翻译 APP ID 和密钥，或切换为免密钥服务。",
+                "tencent": "请填写完整的腾讯云 SecretId 和 SecretKey，或切换为免密钥服务。",
+                "openai": "请填写 AI 模型名称与 API Key（本地服务可免填 Key）。",
+            }
+            self.warning.setText(messages.get(self.provider, "请选择可用的翻译服务。"))
+            self.warning.show()
+            self.adjustSize()
+            return
         keys = (self.show_key.value, self.ocr_key.value)
         error = self.shortcuts.configure(keys, self.double.isChecked())
         if error:
@@ -224,6 +316,7 @@ class Preferences(QDialog):
             self.adjustSize()
             return
         self.panel.apply_theme(self.themes.checkedButton().text())
-        self.panel.set_language(self.target)
+        self.panel.set_provider(self.provider, creds, target=self.target)
         self.panel.snip.setToolTip(keys[1])
+        self.panel.refresh_note()
         self.accept()
